@@ -1,0 +1,17 @@
+g_fh    resw 1
+g_top   resw 1
+g_scrh  resw 1
+g_ih    resw 1
+g_x     resw 1
+g_y     resw 1
+g_w     resw 1
+g_h     resw 1
+g_b     resw 5
+g_style resb 1
+g_icon  resb 32
+g_pos   resw 1
+g_max   resw 1
+g_sx    resw 1
+g_sy    resw 1
+g_sh    resw 1
+g_ty    resw 1
