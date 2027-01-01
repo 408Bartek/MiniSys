@@ -8,19 +8,14 @@ def rows(im):
 def db(f,name,data):
     f.write(name+':\n')
     for r in data: f.write('        db '+','.join(str(v) for v in r)+'\n')
-# ---- boot logo 400x56: a stack of little windows + wordmark; 1 = logo ink
-L=Image.new('1',(328,56),0); d=ImageDraw.Draw(L)
-for i,(x,y) in enumerate([(4,4),(16,12),(28,20)]):
-    d.rectangle([x,y,x+52,y+32],fill=0,outline=1,width=2)
-    d.rectangle([x,y,x+52,y+8],fill=1)
-    d.rectangle([x+4,y+2,x+8,y+6],fill=0)
-for y in range(34,50,5): d.line([34,y,72,y],fill=1,width=2)
+# ---- boot logo 240x56: wordmark only; 1 = logo ink
+L=Image.new('1',(240,56),0)
 font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf',52)
 T=Image.new('L',(330,70),0); ImageDraw.Draw(T).text((4,0),'MiniSys',font=font,fill=255)
 T=T.crop(T.getbbox()); T=T.resize((min(T.width,304),48))
-L.paste(1,(92,4),T.point(lambda v:255 if v>110 else 0,'1'))
+L.paste(1,(4,4),T.point(lambda v:255 if v>110 else 0,'1'))
 with open('logo.inc','w') as f: db(f,'logo',rows(L))
-L.resize((656,224),0).save('/tmp/logo.png')
+L.resize((480,224),0).save('/tmp/logo.png')
 # ---- 16x16 icons, black on white
 def icon(fn):
     im=Image.new('1',(16,16),1); fn(ImageDraw.Draw(im)); return im
