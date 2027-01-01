@@ -336,7 +336,7 @@ ctext:  push si
 
 ; ---------------------------------------------------------------- boot screen
 ; The bitmap logo's even and odd lines slide in from opposite sides and merge.
-LOGO_W  equ 41                  ; bytes
+LOGO_W  equ 30                  ; bytes
 LOGO_H  equ 56
 LOGO_C  equ (80-LOGO_W)/2
 boot_screen:
