@@ -30,7 +30,7 @@ main:   mov ax, 320
         mov bl, [ev_slot]
         call call_slot
         inc byte [ev_slot]
-        cmp byte [ev_slot], 2
+        cmp byte [ev_slot], MAXSLOT
         jb .tk
 .mouse: cli
         xor ax, ax
@@ -160,9 +160,8 @@ bar_at:                         ; AL = menu whose title is under the pointer
         ret
 .2:     cmp ax, 608
         jb .0
-        mov al, [slot_on]
-        or al, [slot_on+1]
-        jz .0
+        cmp byte [nopen], 0
+        je .0
         mov al, 3
         ret
 .0:     xor al, al
@@ -180,8 +179,10 @@ press:  cmp byte [dlg], 0
         call close_menu
         pop ax
         or al, al
-        jnz open_menu
-        ret
+        jz .r0
+        mov word [rpage], 0     ; (and opage) menus start at the first page
+        jmp open_menu
+.r0:    ret
 .below: cmp byte [menu], 0
         je .app
         cmp byte [hover], 0xFF
@@ -215,12 +216,13 @@ choose:                         ; run the highlighted item of the open menu
         jmp ask_exit
 .2:     cmp al, 2
         jne .3
-        mov al, [mcount]
-        dec al
-        cmp ah, al
+        mov bl, [mcount]
+        dec bl
+        cmp ah, bl
         je refresh
-        cmp ah, [nfound]
-        jae .r
+        cmp ah, [mapps]
+        jae .more
+        add ah, [rpage]
         mov al, 12
         mul ah
         mov si, ax
@@ -228,10 +230,21 @@ choose:                         ; run the highlighted item of the open menu
         mov dl, [si]
         inc si
         jmp run_app
-.3:     mov bl, ah
+.3:     cmp ah, [mapps]
+        jae .more
+        mov bl, ah
         xor bh, bh
         mov bl, [mslot+bx]
         jmp focus
+.more:  mov bx, rpage           ; "More...": the next page of the same menu
+        cmp al, 2
+        je .pg
+        mov bx, opage
+.pg:    mov ah, [mapps]
+        add [bx], ah
+        call open_menu
+        mov byte [hover], 0
+        jmp draw_menu
 .r:     ret
 
 ; Alt+O: running apps.  F10 / Alt+Space: menus. Both are reserved.
@@ -242,9 +255,8 @@ key:    cmp byte [dlg], 0
         cmp byte [menu], 3
         je close_menu
         call close_menu
-        mov al, [slot_on]
-        or al, [slot_on+1]
-        jz .r
+        cmp byte [nopen], 0
+        je .r
         mov al, 3
         jmp .openk
 .nx:    cmp ah, 0x44            ; F10
@@ -264,8 +276,11 @@ key:    cmp byte [dlg], 0
         mov bl, [fg]
         cmp bl, 0xFF
         je .r
-        xor bh, bh
-        test byte [slot_flags+bx], 1
+        push es
+        call slot_rec
+        jz .noesc
+        test byte [es:R_FLAGS], 1
+.noesc: pop es
         jz close_app
 .app:   mov si, ax
         mov al, EV_KEY
@@ -273,7 +288,8 @@ key:    cmp byte [dlg], 0
 .f10:   cmp byte [menu], 0
         jne close_menu
         mov al, 1
-.openk: call open_menu
+.openk: mov word [rpage], 0
+        call open_menu
         mov byte [hover], 0
         jmp draw_menu
 .inmenu:
@@ -303,9 +319,8 @@ key:    cmp byte [dlg], 0
 .set:   mov [hover], al
         jmp draw_menu
 .side:  mov bl, 3               ; left / right walk the menus
-        mov cl, [slot_on]
-        or cl, [slot_on+1]
-        jnz .h
+        cmp byte [nopen], 0
+        jne .h
         mov bl, 2
 .h:     mov al, [menu]
         cmp ah, 0x4D

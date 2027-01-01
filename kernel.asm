@@ -608,9 +608,8 @@ draw_bar:
         mov si, s_run
         mov cl, 2
         call barword
-        mov al, [slot_on]
-        or al, [slot_on+1]
-        jz .r
+        cmp byte [nopen], 0
+        je .r
         mov ax, 608             ; X
         mov si, s_o
         mov cl, 3

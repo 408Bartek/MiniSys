@@ -1,6 +1,6 @@
 ; ---------------------------------------------------------------- memory manager
 ; A chain of blocks covering all RAM above the kernel. Each starts with a
-; 16-byte header: owner (0 free, 1..2 app slot), size in paragraphs, name.
+; 16-byte header: owner (0 free, 1..255 app slot + 1), size in paragraphs, name.
 mem_init:
         push es
         mov ax, cs
@@ -64,6 +64,27 @@ mem_alloc:
 .no:    stc
 .x:     pop di
         pop cx
+        pop es
+        ret
+
+mem_largest:                    ; -> AX = paragraphs in the biggest free block
+        push es
+        push dx
+        xor dx, dx
+        mov ax, [mem_first]
+.n:     cmp ax, [mem_top]
+        jae .x
+        mov es, ax
+        cmp byte [es:0], 0
+        jne .nx
+        cmp [es:2], dx
+        jbe .nx
+        mov dx, [es:2]
+.nx:    add ax, [es:2]
+        inc ax
+        jmp .n
+.x:     mov ax, dx
+        pop dx
         pop es
         ret
 

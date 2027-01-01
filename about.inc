@@ -383,7 +383,7 @@ utoa:   mov bx, 10              ; AX in decimal at DI
         ret
 
 dmsg    dw s_full, s_failed, s_dirty, s_dirty2
-s_full  db 'Two apps are open. Close one first.', 0
+s_full  db 'Under 32 KB free. Close an app first.', 0
 s_failed db 'Could not load the app. Check the disk.', 0
 s_dirty db 'Close this unsaved document?', 0
 s_dirty2 db 'Exit with an unsaved document?', 0

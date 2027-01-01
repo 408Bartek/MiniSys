@@ -113,12 +113,6 @@ snapshot:                       ; remember the picture for Undo
         mov cx, STRIDE*CVH/2
         rep movsw
         ret
-restore:
-        mov si, undo
-        mov di, canvas
-        mov cx, STRIDE*CVH/2
-        rep movsw
-        ret
 do_undo:                        ; swap picture and snapshot (again = redo)
         mov bx, STRIDE*CVH-2
 .s:     mov ax, [canvas+bx]
@@ -347,19 +341,28 @@ patbtn: call patcell
 .r:     ret
 
 showall:
+        mov word [x0], 0
+        mov word [x1], CVW-1
         mov word [y0], 0
         mov word [y1], CVH-1
 show:   mov ax, STRIDE
         mul word [y0]
         add ax, canvas
+        mov cl, 3
+        mov bx, [x0]
+        shr bx, cl
+        mov dx, [x1]
+        shr dx, cl
+        sub dx, bx
+        inc dx                  ; DL = bytes wide
+        add ax, bx
+        add bx, CCOL
         mov si, ax
         mov cx, [cy0]
         add cx, [y0]
         mov di, [y1]
         sub di, [y0]
         inc di
-        mov bx, CCOL
-        mov dl, STRIDE
         mov dh, STRIDE
         API SYS_BLIT
         ret
@@ -421,24 +424,114 @@ pset:   push di
         pop di
         ret
 
-dab:    push ax
+; Fill the canvas rectangle (AX,BX)-(CX,DX), corners included, with the
+; 8x8 pattern at DS:SI. Works a byte (8 pixels) at a time. Keeps registers.
+fillr:  push ax
         push bx
         push cx
         push dx
-        mov dx, [pw]
-.r:     push ax
-        mov cx, [pw]
-.c:     call pset
-        inc ax
-        loop .c
-        pop ax
+        push si
+        push di
+        cmp cx, CVW-1
+        jle .cx
+        mov cx, CVW-1
+.cx:    cmp dx, CVH-1
+        jle .cy
+        mov dx, CVH-1
+.cy:    cmp ax, cx
+        jg .done
+        cmp bx, dx
+        jg .done
+        sub dx, bx
+        inc dx
+        mov [fr_rows], dx
+        mov di, ax
+        and al, 7
+        xchg ax, cx             ; CL = left bit, AX = right x
+        mov dl, 0xFF
+        shr dl, cl              ; DL = left mask
+        mov cl, al
+        and cl, 7
+        mov dh, 0x80
+        sar dh, cl              ; DH = right mask
+        mov cl, 3
+        shr ax, cl
+        shr di, cl
+        sub ax, di
+        mov [fr_span], ax       ; last byte - first byte
+        mov al, STRIDE
+        mul bl
+        add di, ax
+        add di, canvas
+        and bx, 7               ; pattern row
+.row:   mov ah, [bx+si]
+        cmp word [fr_span], 0
+        jne .multi
+        mov al, [di]
+        xor al, ah
+        and al, dl
+        and al, dh
+        xor [di], al
+        jmp .next
+.multi: mov al, [di]
+        xor al, ah
+        and al, dl
+        xor [di], al
+        push di
+        inc di
+        mov cx, [fr_span]
+        dec cx
+        mov al, ah
+        rep stosb
+        mov al, [di]
+        xor al, ah
+        and al, dh
+        xor [di], al
+        pop di
+.next:  add di, STRIDE
         inc bx
-        dec dx
-        jnz .r
+        and bx, 7
+        dec word [fr_rows]
+        jnz .row
+.done:  pop di
+        pop si
         pop dx
         pop cx
         pop bx
         pop ax
+        ret
+
+inksrc: push ax                 ; SI = the 8 bytes being painted with
+        cmp byte [usepat], 0
+        je .solid
+        mov al, [pat]
+        jmp .have
+.solid: mov al, 0               ; pattern 0 is black, pattern 7 white
+        cmp byte [ink], 0
+        je .have
+        mov al, 7
+.have:  xor ah, ah
+        shl ax, 1
+        shl ax, 1
+        shl ax, 1
+        add ax, pats
+        mov si, ax
+        pop ax
+        ret
+
+dab:    push cx                 ; AX = x, BX = y: one square brush stamp
+        push dx
+        push si
+        call inksrc
+        mov cx, [pw]
+        dec cx
+        mov dx, cx
+        add cx, ax
+        add dx, bx
+        call fillr
+        pop si
+        pop dx
+        pop cx
         ret
 
 rand:   mov ax, [seed]          ; 16 bit xorshift
@@ -470,6 +563,17 @@ spray:  mov word [n], 14
         call pset
         dec word [n]
         jnz .n
+        mov ax, [ax1]
+        sub ax, 8
+        jns .3
+        xor ax, ax
+.3:     mov [x0], ax
+        mov ax, [ax1]
+        add ax, 8
+        cmp ax, CVW-1
+        jbe .4
+        mov ax, CVW-1
+.4:     mov [x1], ax
         mov ax, [ay1]
         sub ax, 8
         jns .1
@@ -485,88 +589,202 @@ spray:  mov word [n], 14
 
 ; ---------------------------------------------------------------- flood fill
 ; Fill the area around (ax1,ay1) with the opposite colour, then lay the
-; current pattern over every pixel that changed.
-gpix:   call locate             ; AL = 1 white, 0 black
-        jnc .x
-        mov al, [canvas+di]
-        and al, dl
-        jz .x
-        mov al, 1
-.x:     ret
-
+; current pattern over every pixel that changed. Whole bytes are skipped
+; eight pixels at a time. [xr] turns "is the target colour" into a 1 bit.
 push_:  cmp word [sp_], FSTACK*4
         jae .x
         mov di, [sp_]
         mov [stack+di], ax
         mov [stack+di+2], bx
         add word [sp_], 4
-.x:     ret
+        ret
+.x:     mov byte [ovf], 1       ; full: rescan will find it again
+        ret
+
+; The span stack overflowed: queue target pixels that touch a filled one
+; from above or below (filled = differs from the Undo snapshot).
+rescan: xor si, si              ; byte offset
+        xor bp, bp              ; row
+.y:     xor cx, cx              ; x of the byte
+.b:     mov al, [canvas+si]
+        xor al, [xr]
+        jz .nx
+        xor ah, ah
+        or bp, bp
+        jz .t
+        mov ah, [canvas+si-STRIDE]
+        xor ah, [undo+si-STRIDE]
+.t:     cmp bp, CVH-1
+        je .m
+        mov dl, [canvas+si+STRIDE]
+        xor dl, [undo+si+STRIDE]
+        or ah, dl
+.m:     and al, ah
+        jz .nx
+        push cx
+.f:     shl al, 1
+        jc .got
+        inc cx
+        jmp .f
+.got:   mov ax, cx
+        mov bx, bp
+        call push_
+        pop cx
+.nx:    inc si
+        add cx, 8
+        cmp cx, CVW
+        jb .b
+        inc bp
+        cmp bp, CVH
+        jb .y
+        ret
 
 flood:  mov ax, [ax1]
         mov bx, [ay1]
-        call gpix
-        mov [target], al
-        xor al, 1
-        mov [ink], al
-        mov byte [usepat], 0
+        call locate
+        mov al, [canvas+di]
+        and al, dl
+        mov byte [xr], 0xFF     ; target black
+        mov byte [ink], 1
+        jz .t
+        mov byte [xr], 0
+        mov byte [ink], 0
+.t:     mov byte [usepat], 0
         mov word [sp_], 0
+        mov byte [ovf], 0
         mov ax, [ax1]
         call push_
 .pop:   cmp word [sp_], 0
-        je .pat
+        jne .next
+        cmp byte [ovf], 0
+        je flpat
+        call rescan
+        cmp word [sp_], 0
+        je flpat
+.next:
         sub word [sp_], 4
         mov di, [sp_]
         mov ax, [stack+di]
         mov bx, [stack+di+2]
-        push ax
-        call gpix
-        cmp al, [target]
-        pop ax
-        jne .pop
+        call locate
+        mov si, di              ; SI, DH: where the span started
+        mov dh, dl
+        add di, canvas
+        mov cl, [di]
+        xor cl, [xr]
+        test cl, dl
+        jz .pop
+        mov bp, ax              ; BP = start x
 .left:  or ax, ax
-        jz .go
+        jz .ld
+        test al, 7
+        jnz .l1
+        mov cl, [di-1]
+        xor cl, [xr]
+        cmp cl, 0xFF
+        jne .l1
+        sub ax, 8
+        dec di
+        jmp .left
+.l1:    dec ax
+        rol dl, 1
+        jnc .l2
+        dec di
+.l2:    mov cl, [di]
+        xor cl, [xr]
+        test cl, dl
+        jnz .left
+        inc ax
+.ld:    mov [lx], ax
+        mov ax, bp
+        lea di, [si+canvas]
+        mov dl, dh
+.right: cmp ax, CVW-1
+        jae .rd
+        mov cx, ax
+        and cl, 7
+        cmp cl, 7
+        jne .r1
+        mov cl, [di+1]
+        xor cl, [xr]
+        cmp cl, 0xFF
+        jne .r1
+        add ax, 8
+        inc di
+        jmp .right
+.r1:    inc ax
+        ror dl, 1
+        jnc .r2
+        inc di
+.r2:    mov cl, [di]
+        xor cl, [xr]
+        test cl, dl
+        jnz .right
         dec ax
-        push ax
-        call gpix
-        cmp al, [target]
-        pop ax
-        je .left
-        inc ax
-.go:    mov word [above], 0     ; flags: a span already queued
-        mov word [below], 0
-.run:   cmp ax, CVW
-        jae .pop
-        push ax
-        call gpix
-        cmp al, [target]
-        pop ax
-        jne .pop
-        call pset
-        push bx
+.rd:    mov [rx_], ax
+        call inksrc             ; paint the whole span at once
+        mov cx, ax
+        mov ax, [lx]
+        mov dx, bx
+        call fillr
+        or bx, bx
+        jz .dn
         dec bx
-        mov si, above
-        call .peek
-        add bx, 2
-        mov si, below
-        call .peek
-        pop bx
-        inc ax
-        jmp .run
-.peek:  cmp bx, CVH
-        jae .pk
-        push ax
-        call gpix
-        cmp al, [target]
-        pop ax
-        jne .no
-        cmp word [si], 0
-        jne .pk
+        call seeds
+        inc bx
+.dn:    cmp bx, CVH-1
+        jae .pop
+        inc bx
+        call seeds
+        jmp .pop
+
+; queue the start of every run of target pixels in row BX from [lx] to [rx_]
+seeds:  mov ax, [lx]
+        call locate
+        add di, canvas
+        xor dh, dh              ; DH = inside a run
+.n:     cmp ax, [rx_]
+        ja .x
+        test al, 7
+        jnz .bit
+        mov cx, ax
+        add cx, 7
+        cmp cx, [rx_]
+        ja .bit
+        mov cl, [di]
+        xor cl, [xr]
+        jnz .full
+        xor dh, dh
+        jmp .skip
+.full:  cmp cl, 0xFF
+        jne .bit
+        or dh, dh
+        jnz .skip
+        call .q
+.skip:  add ax, 8
+        inc di
+        jmp .n
+.bit:   mov cl, [di]
+        xor cl, [xr]
+        test cl, dl
+        jnz .on
+        xor dh, dh
+        jmp .adv
+.on:    or dh, dh
+        jnz .adv
+        call .q
+.adv:   inc ax
+        ror dl, 1
+        jnc .n
+        inc di
+        jmp .n
+.q:     push di
         call push_
-        mov word [si], 1
-.pk:    ret
-.no:    mov word [si], 0
-        ret
-.pat:   mov al, [pat]
+        pop di
+        mov dh, 1
+.x:     ret
+
+flpat:  mov al, [pat]
         xor ah, ah
         mov cl, 3
         shl ax, cl
@@ -599,64 +817,51 @@ flood:  mov ax, [ax1]
 shape:  ; line / rectangle / block from (ax0,ay0) to (ax1,ay1)
         mov al, [tool]
         cmp al, T_RECT
-        je .rect
+        je .box
         cmp al, T_BLOCK
-        je .block
+        je .box
         jmp dline
-.rect:  mov ax, [ay1]
-        mov [qy], ax
-        mov ax, [ax1]
-        mov [qx], ax
-        mov ax, [ay0]
-        mov [qy0], ax
-        mov [ay1], ax
-        call dline              ; top
-        mov ax, [qy]
-        mov [ay0], ax
-        mov [ay1], ax
-        call dline              ; bottom
-        mov ax, [qy0]
-        mov [ay0], ax
-        mov ax, [ax0]
-        mov [qx0], ax
-        mov [ax1], ax
-        mov ax, [qy]
-        mov [ay1], ax
-        call dline              ; left
-        mov ax, [qx]
-        mov [ax0], ax
-        mov [ax1], ax
-        call dline              ; right
-        mov ax, [qx0]
-        mov [ax0], ax
-        ret
-.block: mov ax, [ay0]
-        mov [qy0], ax
-        mov ax, [ay1]
-        mov [qy], ax
-        cmp ax, [qy0]
-        jge .o
-        xchg ax, [qy0]
-        mov [qy], ax
-.o:     mov ax, [ay0]
-        mov [n], ax
-        mov ax, [qy0]
-.l:     mov [ay0], ax
-        mov [ay1], ax
-        push ax
-        call dline
-        pop ax
-        inc ax
-        cmp ax, [qy]
-        jle .l
-        mov ax, [n]
-        mov [ay0], ax
-        mov ax, [qy]
-        cmp ax, [ay0]
-        jne .k
-        mov ax, [qy0]
-.k:     mov [ay1], ax
-        ret
+.box:   mov ax, [ax0]           ; order the corners
+        mov cx, [ax1]
+        cmp ax, cx
+        jle .ox
+        xchg ax, cx
+.ox:    mov bx, [ay0]
+        mov dx, [ay1]
+        cmp bx, dx
+        jle .oy
+        xchg bx, dx
+.oy:    call inksrc
+        cmp byte [tool], T_BLOCK
+        je fillr
+        mov bp, [pw]
+        dec bp
+        push dx                 ; top
+        mov dx, bx
+        add dx, bp
+        push cx
+        add cx, bp
+        call fillr
+        pop cx
+        pop dx
+        push bx                 ; bottom
+        mov bx, dx
+        add dx, bp
+        push cx
+        add cx, bp
+        call fillr
+        pop cx
+        sub dx, bp
+        pop bx
+        add dx, bp
+        push cx                 ; left
+        mov cx, ax
+        add cx, bp
+        call fillr
+        pop cx
+        mov ax, cx              ; right
+        add cx, bp
+        jmp fillr
 
 bounds: ; rows covered by ay0..ay1 -> CX = top, DX = bottom
         mov cx, [ay0]
@@ -674,7 +879,22 @@ touched:
         call bounds
         mov [y0], cx
         mov [y1], dx
+        call xbounds
+        mov [x0], cx
+        mov [x1], dx
         jmp show
+
+xbounds:                        ; columns covered by ax0..ax1 -> CX, DX
+        mov cx, [ax0]
+        mov dx, [ax1]
+        cmp cx, dx
+        jle .o
+        xchg cx, dx
+.o:     add dx, [pw]
+        cmp dx, CVW-1
+        jle .c
+        mov dx, CVW-1
+.c:     ret
 
 click:  mov [mx], bx
         mov [my], cx
@@ -896,7 +1116,21 @@ drag:   cmp byte [down], 0
         call bounds
         mov [oy0], cx
         mov [oy1], dx
-        call restore
+        call xbounds
+        mov [ox0], cx
+        mov [ox1], dx
+        mov ax, STRIDE          ; undo only the rows of the last preview
+        mul word [oy0]
+        mov di, ax
+        lea si, [di+undo]
+        add di, canvas
+        mov ax, [oy1]
+        sub ax, [oy0]
+        inc ax
+        mov cx, STRIDE/2
+        mul cx
+        mov cx, ax
+        rep movsw
         pop bx
         pop ax
         mov [ax1], ax
@@ -911,6 +1145,15 @@ drag:   cmp byte [down], 0
         mov dx, [oy1]
 .b:     mov [y0], cx
         mov [y1], dx
+        call xbounds
+        cmp cx, [ox0]
+        jle .c
+        mov cx, [ox0]
+.c:     cmp dx, [ox1]
+        jge .d
+        mov dx, [ox1]
+.d:     mov [x0], cx
+        mov [x1], dx
         call show
         call mark
 .r:     retf
@@ -1255,18 +1498,24 @@ paty    resw 1
 path_h  resw 1
 by_     resw 1
 bx_     resw 1
+x0      resw 1
+x1      resw 1
 y0      resw 1
 y1      resw 1
+ox0     resw 1
+ox1     resw 1
+lx      resw 1
+rx_     resw 1
+fr_rows resw 1
+fr_span resw 1
+xr      resb 1
+ovf     resb 1
 oy0     resw 1
 oy1     resw 1
 ax0     resw 1
 ay0     resw 1
 ax1     resw 1
 ay1     resw 1
-qx      resw 1
-qy      resw 1
-qx0     resw 1
-qy0     resw 1
 dx_     resw 1
 dy_     resw 1
 sx      resw 1
@@ -1282,8 +1531,6 @@ my      resw 1
 n       resw 1
 seed    resw 1
 sp_     resw 1
-above   resw 1
-below   resw 1
 drive   resb 1
 named   resb 1
 after   resb 1
@@ -1292,7 +1539,6 @@ c       resb 1
 inv     resb 1
 ink     resb 1
 usepat  resb 1
-target  resb 1
 name11  resb 11
 fname   resb 16
 line    resb 100

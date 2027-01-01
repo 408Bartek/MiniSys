@@ -16,7 +16,7 @@ def ent(name,attr,clus=0,size=0):
     e[24:26]=date.to_bytes(2,'little'); e[26:28]=clus.to_bytes(2,'little'); e[28:32]=size.to_bytes(4,'little')
     return e
 root+=ent('MINISYS    ',8)
-for src,name,attr in [('kernel.bin','KERNEL  SYS',7),('fman.app','FMAN    APP',0x20),('memuse.app','MEMUSE  APP',0x20),('swrite.app','SWRITE  APP',0x20),('brush.app','BRUSH   APP',0x20),('README.txt','README  TXT',0x20)]:
+for src,name,attr in [('kernel.bin','KERNEL  SYS',7),('fman.app','FMAN    APP',0x20),('memuse.app','MEMUSE  APP',0x20),('swrite.app','SWRITE  APP',0x20),('brush.app','BRUSH   APP',0x20),('calc.app','CALC    APP',0x20),('clock.app','CLOCK   APP',0x20),('calendar.app','CALENDARAPP',0x20),('puzzle.app','PUZZLE  APP',0x20),('reversi.app','REVERSI APP',0x20),('README.txt','README  TXT',0x20)]:
     d=open(src,'rb').read(); root+=ent(name,attr,put(d),len(d))
 note=b'MiniSys notes.\r\n'
 n=put(note); d=nxt

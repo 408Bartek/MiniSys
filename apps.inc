@@ -10,33 +10,57 @@ EV_TICK  equ 5
 EV_OPEN  equ 6
 EV_DRAG  equ 7
 EV_UP    equ 8
+; Every running app has a slot: one memory block of up to 32 KB, starting
+; with a record the app itself never sees. 255 slots is more than 640 KB fits.
+MAXSLOT    equ 255
+SLOT_PARAS equ 0x800
+REC_PARAS  equ 3
+R_ENTRY    equ 0
+R_FLAGS    equ 2
+R_DIRTY    equ 3
+R_NAME     equ 4
+R_TITLE    equ 15
 
 call_fg:                        ; AL event, CX, SI
         mov bl, [fg]
 call_slot:                      ; BL = slot
-        cmp bl, 2
-        jae .r
-        xor bh, bh
-        cmp byte [slot_on+bx], 0
-        je .r
+        push es
+        call slot_rec
+        jz .r
         push word [run]
         mov [run], bl
-        shl bx, 1
-        mov dx, [slot_seg+bx]
-        mov bx, [slot_entry+bx]
-        mov [appvec], bx
+        mov dx, [es:R_ENTRY]
+        mov [appvec], dx
+        mov dx, es
+        add dx, REC_PARAS
         mov [appvec+2], dx
         mov bx, si
         push ds
-        push es
         mov ds, dx
         mov es, dx
         call far [cs:appvec]
-        pop es
         pop ds
         cld
         pop word [run]
-.r:     ret
+.r:     pop es
+        ret
+
+; BL = slot -> ES = its record. ZF set if the slot is free. Keeps AX, BX
+slot_rec:
+        cmp bl, MAXSLOT
+        jae .none
+        push bx
+        xor bh, bh
+        shl bx, 1
+        mov bx, [cs:slot_seg+bx]
+        or bx, bx
+        jz .x
+        sub bx, REC_PARAS       ; never zero, so ZF is clear
+        mov es, bx
+.x:     pop bx
+        ret
+.none:  cmp bl, bl
+        ret
 
 repaint:
         mov bl, [fg]
@@ -55,44 +79,41 @@ run_app:                        ; DL = drive, SI = 8.3 name
         mov word [label], 0
         mov [rdrive], dl
         mov [rname], si
-        xor bx, bx
-.find:  cmp byte [slot_on+bx], 0
-        je .nx
-        mov al, 11
-        mul bl
-        mov di, ax
-        add di, slot_name
+        push es
+        xor bl, bl
+.find:  call slot_rec           ; already running: just bring it forward
+        jz .nx
         mov si, [rname]
+        mov di, R_NAME
         mov cx, 11
         repe cmpsb
-        je focus
-.nx:    inc bx
-        cmp bx, 2
+        jne .nx
+        pop es
+        jmp focus
+.nx:    inc bl
+        cmp bl, MAXSLOT
         jb .find
+        pop es
         xor bx, bx
-        cmp byte [slot_on], 0
-        je .load
-        inc bx
-        cmp byte [slot_on+1], 0
-        je .load
-        mov al, D_FULL
-        jmp dlg_open
-.load:  mov [newslot], bl
+.free:  mov di, bx
+        shl di, 1
+        cmp word [slot_seg+di], 0
+        je .room
+        inc bl
+        cmp bl, MAXSLOT
+        jb .free
+        jmp .full
+.room:  mov [newslot], bl
+        call mem_largest        ; a new app needs 32 KB free
+        cmp ax, SLOT_PARAS
+        jb .full
         call load_app
         jnc .ok
         mov al, D_FAIL
         jmp dlg_open
+.full:  mov al, D_FULL
+        jmp dlg_open
 .ok:    mov bl, [newslot]
-        xor bh, bh
-        mov al, 11
-        mul bl
-        mov di, ax
-        add di, slot_name
-        mov si, [rname]
-        mov cx, 11
-        rep movsb
-        mov byte [slot_on+bx], 1
-        mov byte [slot_dirty+bx], 0
         mov [fg], bl
         call draw_bar
         call frame
@@ -124,10 +145,12 @@ load_app:                       ; [rname] on [rdrive] into [newslot]. CF
         mov ax, [apphdr+6]      ; memory wanted (code + data)
         cmp ax, [lsize]
         jb .close
+        cmp ax, SLOT_PARAS*16   ; a slot holds at most 32 KB
+        ja .close
         add ax, 15
-        jc .close
         mov cl, 4
         shr ax, cl
+        add ax, REC_PARAS       ; the slot record sits in front of the app
         mov bx, ax
         mov [lparas], ax
         mov dl, [newslot]
@@ -148,6 +171,7 @@ load_app:                       ; [rname] on [rdrive] into [newslot]. CF
         mov es, ax
         dec bx
         jnz .z
+        add word [lseg], REC_PARAS
         mov es, [lseg]
         xor di, di
         mov si, apphdr
@@ -162,19 +186,19 @@ load_app:                       ; [rname] on [rdrive] into [newslot]. CF
         sub cx, 10
         call f_read
         jc .free
-        mov bl, [newslot]
-        xor bh, bh
+        mov es, [lseg]
+        mov ax, es
+        sub ax, REC_PARAS
+        mov es, ax
         mov al, [apphdr+8]
-        mov [slot_flags+bx], al
-        mov al, 32
-        mul bl
-        mov di, ax
-        add di, titles
-        shl bx, 1
-        mov ax, [lseg]
-        mov [slot_seg+bx], ax
+        mov [es:R_FLAGS], al
         mov ax, [apphdr+2]
-        mov [slot_entry+bx], ax
+        mov [es:R_ENTRY], ax
+        mov si, [rname]
+        mov di, R_NAME
+        mov cx, 11
+        rep movsb
+        mov di, R_TITLE
         push ds
         mov si, [apphdr+4]
         mov ds, [lseg]
@@ -184,10 +208,19 @@ load_app:                       ; [rname] on [rdrive] into [newslot]. CF
         or al, al
         loopnz .t
         pop ds
+        push ds
+        pop es
+        mov bl, [newslot]
+        xor bh, bh
+        shl bx, 1
+        mov ax, [lseg]
+        mov [slot_seg+bx], ax
+        inc byte [nopen]
         call .shut
         clc
         ret
 .free:  mov ax, [lseg]
+        sub ax, REC_PARAS
         call mem_free
 .close: call .shut
 .fail:  stc
@@ -197,33 +230,56 @@ load_app:                       ; [rname] on [rdrive] into [newslot]. CF
         jmp f_close
 
 close_app:                      ; BL = slot
-        xor bh, bh
-        cmp byte [slot_dirty+bx], 0
+        push es
+        call slot_rec
+        jz .no
+        cmp byte [es:R_DIRTY], 0
+        pop es
         je do_close
         mov [closing], bl
         mov al, D_CLOSE
         jmp dlg_open
-do_close:
+.no:    pop es
+        ret
+do_close:                       ; BL = slot
         xor bh, bh
-        mov byte [slot_on+bx], 0
-        mov byte [slot_dirty+bx], 0
+        mov di, bx
+        shl di, 1
+        mov word [slot_seg+di], 0
+        dec byte [nopen]
         mov byte [dragging], 0
         push bx
         mov dl, bl
         inc dl
         call mem_free_owner
         pop bx
-        xor bl, 1
-        cmp byte [slot_on+bx], 0
+        mov cx, MAXSLOT         ; show the nearest app that is still open
+.p:     dec bl
+        cmp bl, MAXSLOT
+        jb .c
+        mov bl, MAXSLOT-1
+.c:     mov di, bx
+        shl di, 1
+        cmp word [slot_seg+di], 0
         jne .s
+        loop .p
         mov bl, 0xFF
 .s:     mov [fg], bl
         jmp repaint
 
 ask_exit:
-        mov al, [slot_dirty]
-        or al, [slot_dirty+1]
-        jz shutdown
+        push es
+        xor bl, bl
+.n:     call slot_rec
+        jz .nx
+        cmp byte [es:R_DIRTY], 0
+        jne .d
+.nx:    inc bl
+        cmp bl, MAXSLOT
+        jb .n
+        pop es
+        jmp shutdown
+.d:     pop es
         mov al, D_EXIT
         jmp dlg_open
 
@@ -244,16 +300,17 @@ pending:                        ; a document handed over by FMAN
         cmp byte [dlg], 0
         jne .r
         mov bl, [fg]
-        cmp bl, 2
-        jae .r
-        mov al, 11
-        mul bl
-        mov di, ax
-        add di, slot_name
+        push es
+        call slot_rec
+        jz .np
         mov si, [papp]
+        mov di, R_NAME
         mov cx, 11
         repe cmpsb
+.np:    pop es
         jne .r
+        cmp byte [fg], 0xFF
+        je .r
         mov al, EV_OPEN
         jmp call_fg
 .r:     ret
@@ -308,11 +365,21 @@ frame:  xor ax, ax              ; a Macintosh style window
         sub dx, 2
         mov si, WHITE
         call box
-        mov al, 32              ; title on a white patch
-        mul byte [fg]
-        add ax, titles
-        mov [tptr], ax
-        mov si, ax
+        mov bl, [fg]            ; title on a white patch
+        push es
+        call slot_rec
+        push ds
+        push es
+        push ds
+        pop es
+        pop ds
+        mov si, R_TITLE
+        mov di, tbuf
+        mov cx, 16
+        rep movsw
+        pop ds
+        pop es
+        mov si, tbuf
         xor cx, cx
 .len:   lodsb
         or al, al
@@ -335,7 +402,7 @@ frame:  xor ax, ax              ; a Macintosh style window
         mov si, WHITE
         call box
         mov byte [color], BLACK
-        mov si, [tptr]
+        mov si, tbuf
         mov dx, [bar_h]
         add dx, 3
         jmp ctext
@@ -634,9 +701,10 @@ a_ticks:                        ; 16: AX = BIOS ticks
         jmp ticks
 a_dirty:                        ; 15: AL = 1 unsaved work
         mov bl, [run]
-        xor bh, bh
-        mov [slot_dirty+bx], al
-        ret
+        call slot_rec
+        jz .x
+        mov [es:R_DIRTY], al
+.x:     ret
 
 n_fman  db 'FMAN    APP'
 n_swrite db 'SWRITE  APP'
@@ -655,18 +723,13 @@ pend    db 0
 doc_drv db 0
 doc_dir dw 0
 doc_name times 11 db 0
-slot_on    db 0, 0
-slot_dirty db 0, 0
-slot_flags db 0, 0
-slot_seg   dw 0, 0
-slot_entry dw 0, 0
-slot_name  times 22 db 0
-titles     times 64 db 0
+slot_seg times MAXSLOT dw 0     ; app segment, 0 = free slot
+nopen      db 0
+tbuf       times 32 db 0
 apphdr  times 10 db 0
 lh_     dw 0
 th      dw 0
 stripe  dw 0
-tptr    dw 0
 lsize   dw 0
 lparas  dw 0
 lseg    dw 0
