@@ -1,8 +1,8 @@
 ; ---------------------------------------------------------------- menus
-; [menu]: 0 none, 1 system, 2 RUN, 3 O (running apps). 128 px wide, max 8 items
+; [menu]: 0 none, 1 system, 2 RUN, 3 O (running apps). 128 px wide, max 9 items
 MENU_W  equ 128
 MAXIT   equ 9
-MAXAPP  equ 8
+MAXAPP  equ 32
 
 menu_build:                     ; fill mlabel/mcount for [menu]
         mov byte [sepat], 0xFF
@@ -28,11 +28,29 @@ menu_build:                     ; fill mlabel/mcount for [menu]
         mov word [mcol], 4
         mov al, [nfound]
         or al, al
-        jnz .cnt
+        jnz .have
         mov di, mlabel
         mov si, s_noapps
         call scopy
+        mov byte [mapps], 0
         mov al, 1
+        jmp .cnt
+.have:  mov bl, [rpage]
+        cmp bl, al
+        jb .pok
+        xor bl, bl
+        mov [rpage], bl
+.pok:   cmp al, 8               ; up to 8 fit; otherwise 7 and "More..."
+        jbe .all
+        sub al, bl
+        cmp al, 7
+        jbe .pn
+        mov al, 7
+.pn:    mov [mapps], al
+        inc al                  ; the More line
+        jmp .cnt
+.all:   mov byte [rpage], 0
+        mov [mapps], al
 .cnt:   mov [sepat], al         ; Refresh sits below a line
         inc al
         mov [mcount], al
@@ -47,8 +65,20 @@ menu_build:                     ; fill mlabel/mcount for [menu]
         je .f
         mov si, s_scan
 .f:     call scopy
-        xor bx, bx              ; "NAME     A:"
-.r1:    cmp bl, [nfound]
+        mov al, [mapps]
+        cmp al, [sepat]         ; is there a More line?
+        je .nom
+        cmp byte [nfound], 0
+        je .nom
+        xor ah, ah
+        mov cl, 4
+        shl ax, cl
+        add ax, mlabel
+        mov di, ax
+        mov si, s_more
+        call scopy
+.nom:   xor bx, bx              ; "NAME     A:"
+.r1:    cmp bl, [mapps]
         jae .done
         mov ax, bx
         mov cl, 4
@@ -56,8 +86,10 @@ menu_build:                     ; fill mlabel/mcount for [menu]
         mov di, ax
         add di, mlabel
         push di
-        mov al, 12
-        mul bl
+        mov al, bl
+        add al, [rpage]
+        mov ah, 12
+        mul ah
         mov si, ax
         add si, found
         lodsb                   ; drive
@@ -74,13 +106,31 @@ menu_build:                     ; fill mlabel/mcount for [menu]
         inc bx
         jmp .r1
 .done:  ret
-.x:     mov word [mcol], 64
+.x:     mov word [mcol], 64     ; running apps
         mov byte [mcount], 0
-        xor bx, bx
-.s1:    cmp byte [slot_on+bx], 0
-        je .s2
-        mov al, [mcount]
-        xor ah, ah
+        mov byte [mapps], 0
+        mov al, [opage]
+        cmp al, [nopen]
+        jb .op
+        mov byte [opage], 0
+.op:    push es
+        xor bl, bl
+        xor dh, dh              ; apps skipped
+.s1:    call slot_rec
+        jz .s2
+        cmp dh, [opage]
+        jae .take
+        inc dh
+        jmp .s2
+.take:  mov al, [mcount]
+        cmp al, 8
+        jb .item
+        cmp byte [nopen], 9     ; exactly nine fit without "More..."
+        jbe .item9
+        jmp .more
+.item9: cmp al, 9
+        jae .end
+.item:  xor ah, ah
         mov si, ax
         mov [mslot+si], bl
         mov cl, 4
@@ -91,17 +141,41 @@ menu_build:                     ; fill mlabel/mcount for [menu]
         cmp bl, [fg]
         jne .m
         mov al, '>'
-.m:     stosw
-        mov al, 11              ; app name without the extension
-        mul bl
-        mov si, ax
-        add si, slot_name
+.m:     push es
+        push ds
+        pop es
+        stosw
+        pop es
+        push ds                 ; app name without the extension
+        push es
+        push ds
+        pop es
+        pop ds
+        mov si, R_NAME
         mov cx, 8
         rep movsb
+        push ds
+        pop es
+        pop ds
         inc byte [mcount]
-.s2:    inc bx
-        cmp bx, 2
+        inc byte [mapps]
+.s2:    inc bl
+        cmp bl, MAXSLOT
         jb .s1
+        cmp byte [opage], 0     ; a later page still needs the way back
+        je .end
+.more:  mov al, [mcount]
+        xor ah, ah
+        mov cl, 4
+        shl ax, cl
+        add ax, mlabel
+        mov di, ax
+        push ds
+        pop es
+        mov si, s_more
+        call scopy
+        inc byte [mcount]
+.end:   pop es
         ret
 scopy:  lodsb
         stosb
@@ -288,6 +362,7 @@ close_menu:
 
 scan_apps:                      ; *.APP in the root of every floppy drive
         mov byte [nfound], 0
+        mov byte [rpage], 0
         mov byte [sdrv], 0
         call a_drives
         mov [ndrives], al
@@ -328,11 +403,15 @@ s_about db 'About', 0
 s_noapps db 'No apps found', 0
 s_scan  db 'Scanning...', 0
 s_refresh db 'Refresh', 0
+s_more  db 'More...', 0
+mapps   db 0                    ; app lines in the open menu
+rpage   db 0                    ; first app shown by RUN / O
+opage   db 0
 sepat   db 0xFF
 mcount  db 0
 mcol    dw 0
 mi      db 0
-mslot   db 0, 0
+mslot   times MAXIT db 0
 nfound  db 0
 scanning db 0
 sdrv    db 0

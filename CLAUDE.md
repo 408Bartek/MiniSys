@@ -24,6 +24,8 @@
   - `swrite.asm` (18.2 KB) -> `swrite.app` (Text editor/writer)
   - `fman.asm` (14.6 KB) -> `fman.app` (File manager)
   - `memuse.asm` (4.4 KB) -> `memuse.app` (Memory usage viewer)
+  - `calc.asm`, `clock.asm`, `calendar.asm`, `puzzle.asm`, `reversi.asm` -> desk accessories and games
+- **App slots:** up to 255 apps; each is one memory block of at most 32 KB (`mem_end` <= 32768). Launching needs a free block of 32 KB.
 
 ### `lib/` — Shared App SDK & BSS Includes
 Always inspect `lib/` before modifying app UI, file dialogs, or syscalls so shared code stays centralized and out of `kernel.bin`:
@@ -31,6 +33,7 @@ Always inspect `lib/` before modifying app UI, file dialogs, or syscalls so shar
 - `lib/gui.inc` (6.2 KB) & `lib/gui_bss.inc` (256 B): Shared app GUI widgets/rendering and uninitialized BSS buffers.
 - `lib/filedlg.inc` (12.4 KB) & `lib/filedlg_bss.inc` (475 B): Shared Open/Save file dialog and its BSS state.
 - `lib/str.inc` (633 B): String manipulation helpers.
+- `lib/app.inc`: button placement, window clearing and click feedback for small apps.
 - `lib/errors.inc` (645 B): Shared error codes/messages.
 
 ## Build & Workflow Rules
@@ -40,5 +43,5 @@ Always inspect `lib/` before modifying app UI, file dialogs, or syscalls so shar
 4. **Kernel Segment Budget:** `kernel.bin` MUST stay strictly under **17,500 bytes** (`17500` + `11.4K` buffers + `2K` stack = 32K kernel segment). If a change pushes `kernel.bin` close to 17,500 bytes, optimize size or move non-kernel logic into `lib/` or `.app` binaries.
 5. **FAT12 Image Layout (`mkdisk.py`):**
    - Sector 0: `boot.bin`; Sectors 1–4: Dual FAT12 tables (`0xFFD`, 1024B clusters); Sectors 5–11: Root dir (`MINISYS    `).
-   - Data starts at Sector 12 (Cluster 2): **`KERNEL.SYS` (`kernel.bin`, attr `0x07`) MUST remain first at Cluster 2, unfragmented**, followed by `FMAN.APP`, `MEMUSE.APP`, `SWRITE.APP`, `BRUSH.APP`, `README.TXT`, and `DOCS/NOTES.TXT`.
+   - Data starts at Sector 12 (Cluster 2): **`KERNEL.SYS` (`kernel.bin`, attr `0x07`) MUST remain first at Cluster 2, unfragmented**, followed by `FMAN.APP`, `MEMUSE.APP`, `SWRITE.APP`, `BRUSH.APP`, `CALC.APP`, `CLOCK.APP`, `CALENDAR.APP`, `PUZZLE.APP`, `REVERSI.APP`, `README.TXT`, and `DOCS/NOTES.TXT`.
    - Adding any new `.app` or root file requires updating both `build.sh` and `mkdisk.py`.
